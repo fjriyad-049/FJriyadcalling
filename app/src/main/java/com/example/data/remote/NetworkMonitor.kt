@@ -47,13 +47,13 @@ class NetworkMonitor(context: Context) {
         runCatching { cm.unregisterNetworkCallback(callback) }
     }
 
-    private fun readCurrentStatus(): InternetStatus {
-        val active = cm.activeNetwork ?: return InternetStatus(false, "ইন্টারনেট সংযোগ নেই")
-        val caps = cm.getNetworkCapabilities(active) ?: return InternetStatus(false, "ইন্টারনেট সংযোগ নেই")
+    private fun readCurrentStatus(): InternetStatus = runCatching {
+        val active = cm.activeNetwork ?: return@runCatching InternetStatus(false, "ইন্টারনেট সংযোগ নেই")
+        val caps = cm.getNetworkCapabilities(active) ?: return@runCatching InternetStatus(false, "ইন্টারনেট সংযোগ নেই")
         val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         if (!hasInternet) {
-            return InternetStatus(false, "ইন্টারনেট সংযোগ নেই")
+            return@runCatching InternetStatus(false, "ইন্টারনেট সংযোগ নেই")
         }
         val label = when {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi সংযুক্ত"
@@ -61,6 +61,6 @@ class NetworkMonitor(context: Context) {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ইথারনেট সংযুক্ত"
             else -> "ইন্টারনেট সংযুক্ত"
         }
-        return InternetStatus(true, label)
-    }
+        InternetStatus(true, label)
+    }.getOrDefault(InternetStatus(true, "ইন্টারনেট সংযুক্ত"))
 }

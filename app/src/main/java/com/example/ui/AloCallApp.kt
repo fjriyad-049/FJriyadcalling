@@ -80,7 +80,11 @@ import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.OffersRechargeScreen
 import com.example.ui.screens.ProviderConsoleScreen
 import com.example.ui.viewmodel.AloCallViewModel
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Surface
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -94,19 +98,58 @@ private data class NavDestinationItem(
 
 @Composable
 fun AppContent() {
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    val context = LocalContext.current
+    val firebaseReady = remember(context) {
+        runCatching {
+            FirebaseApp.getApps(context).isNotEmpty() || FirebaseApp.initializeApp(context) != null
+        }.getOrDefault(false)
+    }
+
+    if (!firebaseReady) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = androidx.compose.ui.Alignment.Center
+            ) {
+                Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                    Text(
+                        text = "FJRiyad Calling",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.padding(6.dp))
+                    Text(
+                        text = "Firebase কনফিগারেশন (google-services.json) পাওয়া যায়নি। অ্যাপটি সঠিকভাবে চালু করতে google-services.json সহ বিল্ড করুন।",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    var currentUser by remember { mutableStateOf(runCatching { Firebase.auth.currentUser }.getOrNull()) }
 
     DisposableEffect(Unit) {
+        val authInstance = runCatching { Firebase.auth }.getOrNull()
         val listener = FirebaseAuth.AuthStateListener { auth ->
             currentUser = auth.currentUser
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+        authInstance?.addAuthStateListener(listener)
+        onDispose { authInstance?.removeAuthStateListener(listener) }
     }
 
     val user = currentUser
     if (user == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+        AuthScreen(onAuthSuccess = {
+            currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        })
     } else {
         key(user.uid) {
             AuthenticatedFJRiyadShell(
@@ -415,8 +458,8 @@ private fun AuthenticatedFJRiyadShell(
                     composable("history") {
                         HistoryScreen(logsState = logsState)
                     }
-                    if (showProviderTab) {
-                        composable("provider") {
+                    composable("provider") {
+                        if (showProviderTab) {
                             ProviderConsoleScreen(
                                 offersState = offersState,
                                 numbersState = numbersState,
