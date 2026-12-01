@@ -1,0 +1,326 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email == 'farhan049049@gmail.com' &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        isBootstrappedAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- VALIDATION HELPERS ---
+    function isValidProviderConfig(data) {
+      return data.providerName is string && data.providerName.size() >= 1 && data.providerName.size() <= 60 &&
+             (!('supportPhone' in data) || (data.supportPhone is string && data.supportPhone.size() <= 30)) &&
+             (!('bkashNumber' in data) || (data.bkashNumber is string && data.bkashNumber.size() <= 30)) &&
+             (!('nagadNumber' in data) || (data.nagadNumber is string && data.nagadNumber.size() <= 30)) &&
+             data.autoApproveRecharge is bool &&
+             data.rotateCallerId is bool &&
+             (!('gatewayProvider' in data) || (data.gatewayProvider in ['DEVICE_CARRIER', 'SANDBOX_PREVIEW', 'CUSTOM_WEBHOOK', 'PLIVO', 'TELNYX', 'TWILIO'])) &&
+             (!('customWebhookUrl' in data) || (data.customWebhookUrl is string && data.customWebhookUrl.size() <= 300)) &&
+             (!('telnyxConnectionId' in data) || (data.telnyxConnectionId is string && data.telnyxConnectionId.size() <= 100)) &&
+             (!('voiceBridgeUrl' in data) || (data.voiceBridgeUrl is string && data.voiceBridgeUrl.size() <= 300)) &&
+             (!('shareMessage' in data) || (data.shareMessage is string && data.shareMessage.size() <= 300)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAdminRecord(data, uid) {
+      return data.userId == uid &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidCallerNumber(data) {
+      return data.phoneNumber is string && data.phoneNumber.size() >= 7 && data.phoneNumber.size() <= 24 &&
+             data.countryLabel is string && data.countryLabel.size() >= 1 && data.countryLabel.size() <= 40 &&
+             data.active is bool &&
+             data.usageCount is int && data.usageCount >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMinuteOffer(data) {
+      return data.title is string && data.title.size() >= 2 && data.title.size() <= 60 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 240)) &&
+             data.minutes is int && data.minutes >= 1 && data.minutes <= 100000 &&
+             data.smsCount is int && data.smsCount >= 0 && data.smsCount <= 100000 &&
+             data.priceBdt is int && data.priceBdt >= 0 && data.priceBdt <= 1000000 &&
+             data.validityDays is int && data.validityDays >= 1 && data.validityDays <= 3650 &&
+             (!('badgeText' in data) || (data.badgeText is string && data.badgeText.size() <= 24)) &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+             data.active is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserAccount(data, uid) {
+      return data.userId == uid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
+             data.role in ['CUSTOMER', 'PROVIDER'] &&
+             data.minutesBalance is int && data.minutesBalance >= 0 && data.minutesBalance <= 10000000 &&
+             data.smsBalance is int && data.smsBalance >= 0 && data.smsBalance <= 10000000 &&
+             data.totalCalls is int && data.totalCalls >= 0 &&
+             data.totalSms is int && data.totalSms >= 0 &&
+             (!('lastRechargeId' in data) || (data.lastRechargeId is string && data.lastRechargeId.size() <= 128)) &&
+             (!('lastVoucherCode' in data) || (data.lastVoucherCode is string && data.lastVoucherCode.size() <= 64)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRechargeVoucher(data, code) {
+      return data.code == code &&
+             data.minutes is int && data.minutes >= 1 && data.minutes <= 100000 &&
+             data.smsCount is int && data.smsCount >= 0 && data.smsCount <= 100000 &&
+             data.redeemed is bool &&
+             (!('redeemedBy' in data) || (data.redeemedBy is string && data.redeemedBy.size() <= 128)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             (!('redeemedAt' in data) || (data.redeemedAt is timestamp && data.redeemedAt <= request.time));
+    }
+
+    function isValidRechargeRequest(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('userName' in data) || (data.userName is string && data.userName.size() <= 80)) &&
+             (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 120)) &&
+             data.offerId is string && isValidId(data.offerId) &&
+             data.offerTitle is string && data.offerTitle.size() >= 1 && data.offerTitle.size() <= 80 &&
+             data.minutes is int && data.minutes >= 1 && data.minutes <= 100000 &&
+             data.smsCount is int && data.smsCount >= 0 && data.smsCount <= 100000 &&
+             data.amountBdt is int && data.amountBdt >= 0 && data.amountBdt <= 1000000 &&
+             data.paymentMethod is string && data.paymentMethod.size() >= 2 && data.paymentMethod.size() <= 40 &&
+             data.trxId is string && data.trxId.size() >= 4 && data.trxId.size() <= 64 &&
+             data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCallLog(data, userId) {
+      return data.userId == userId &&
+             data.type in ['CALL', 'SMS'] &&
+             data.destinationNumber is string && data.destinationNumber.size() >= 5 && data.destinationNumber.size() <= 30 &&
+             data.callerIdUsed is string && data.callerIdUsed.size() >= 4 && data.callerIdUsed.size() <= 30 &&
+             (!('messageBody' in data) || (data.messageBody is string && data.messageBody.size() <= 500)) &&
+             (!('gatewaySid' in data) || (data.gatewaySid is string && data.gatewaySid.size() <= 80)) &&
+             data.minutesUsed is int && data.minutesUsed >= 0 && data.minutesUsed <= 10000 &&
+             data.status is string && data.status.size() >= 2 && data.status.size() <= 40 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // --- COLLECTIONS ---
+
+    match /app_config/{docId} {
+      allow get: if isSignedIn() && docId == 'provider';
+      allow list: if false;
+      allow create, update: if isAdmin() && docId == 'provider' &&
+                               incoming().keys().hasAll(['providerName', 'autoApproveRecharge', 'rotateCallerId', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['providerName', 'supportPhone', 'bkashNumber', 'nagadNumber', 'autoApproveRecharge', 'rotateCallerId', 'gatewayProvider', 'customWebhookUrl', 'telnyxConnectionId', 'voiceBridgeUrl', 'shareMessage', 'updatedAt']) &&
+                               isValidProviderConfig(incoming());
+      allow delete: if false;
+    }
+
+    match /admins/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(uid) &&
+                       incoming().keys().hasAll(['userId', 'email', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'email', 'createdAt']) &&
+                       isValidAdminRecord(incoming(), uid);
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    match /caller_numbers/{numberId} {
+      allow get: if isSignedIn() && isValidId(numberId);
+      allow list: if isSignedIn();
+      allow create: if isAdmin() && isValidId(numberId) &&
+                       incoming().keys().hasAll(['phoneNumber', 'countryLabel', 'active', 'usageCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['phoneNumber', 'countryLabel', 'active', 'usageCount', 'createdAt', 'updatedAt']) &&
+                       isValidCallerNumber(incoming());
+      allow update: if isValidId(numberId) && isValidCallerNumber(incoming()) && (
+        (isAdmin() &&
+         incoming().createdAt == existing().createdAt &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['phoneNumber', 'countryLabel', 'active', 'usageCount', 'updatedAt'])) ||
+        (isSignedIn() &&
+         existing().active == true &&
+         incoming().createdAt == existing().createdAt &&
+         incoming().phoneNumber == existing().phoneNumber &&
+         incoming().countryLabel == existing().countryLabel &&
+         incoming().active == existing().active &&
+         incoming().usageCount == existing().usageCount + 1 &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'updatedAt']))
+      );
+      allow delete: if isAdmin() && isValidId(numberId);
+    }
+
+    match /minute_offers/{offerId} {
+      allow get: if isSignedIn() && isValidId(offerId);
+      allow list: if isSignedIn();
+      allow create: if isAdmin() && isValidId(offerId) &&
+                       incoming().keys().hasAll(['title', 'minutes', 'smsCount', 'priceBdt', 'validityDays', 'sortOrder', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['title', 'description', 'minutes', 'smsCount', 'priceBdt', 'validityDays', 'badgeText', 'sortOrder', 'active', 'createdAt', 'updatedAt']) &&
+                       isValidMinuteOffer(incoming());
+      allow update: if isAdmin() && isValidId(offerId) &&
+                       isValidMinuteOffer(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'minutes', 'smsCount', 'priceBdt', 'validityDays', 'badgeText', 'sortOrder', 'active', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(offerId);
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isOwner(userId) && isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'role', 'minutesBalance', 'smsBalance', 'totalCalls', 'totalSms', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'role', 'minutesBalance', 'smsBalance', 'totalCalls', 'totalSms', 'createdAt', 'updatedAt']) &&
+                       incoming().role == 'CUSTOMER' &&
+                       incoming().minutesBalance == 0 &&
+                       incoming().smsBalance == 0 &&
+                       incoming().totalCalls == 0 &&
+                       incoming().totalSms == 0 &&
+                       isValidUserAccount(incoming(), userId);
+
+      allow update: if isValidId(userId) && isValidUserAccount(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt && (
+        // Tier 1: Provider/Admin can credit minutes/SMS or manage account
+        (isAdmin() &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['minutesBalance', 'smsBalance', 'role', 'displayName', 'updatedAt'])) ||
+        // Tier 2a: Owner profile update (immutable balances & role)
+        (isOwner(userId) &&
+         incoming().role == existing().role &&
+         incoming().minutesBalance == existing().minutesBalance &&
+         incoming().smsBalance == existing().smsBalance &&
+         incoming().totalCalls == existing().totalCalls &&
+         incoming().totalSms == existing().totalSms &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt'])) ||
+        // Tier 2b: Owner outgoing call/SMS usage deduction (balances may only decrease or stay same)
+        (isOwner(userId) &&
+         incoming().role == existing().role &&
+         incoming().minutesBalance <= existing().minutesBalance &&
+         incoming().smsBalance <= existing().smsBalance &&
+         incoming().totalCalls >= existing().totalCalls &&
+         incoming().totalSms >= existing().totalSms &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['minutesBalance', 'smsBalance', 'totalCalls', 'totalSms', 'updatedAt'])) ||
+        // Tier 2c: Owner instant auto-recharge via Provider-enabled autoApproveRecharge batch
+        (isOwner(userId) &&
+         incoming().role == existing().role &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['minutesBalance', 'smsBalance', 'lastRechargeId', 'updatedAt']) &&
+         incoming().lastRechargeId is string && isValidId(incoming().lastRechargeId) &&
+         get(/databases/$(database)/documents/app_config/provider).data.autoApproveRecharge == true &&
+         getAfter(/databases/$(database)/documents/recharge_requests/$(incoming().lastRechargeId)).data.userId == userId &&
+         getAfter(/databases/$(database)/documents/recharge_requests/$(incoming().lastRechargeId)).data.status == 'APPROVED' &&
+         incoming().minutesBalance == existing().minutesBalance + getAfter(/databases/$(database)/documents/recharge_requests/$(incoming().lastRechargeId)).data.minutes &&
+         incoming().smsBalance == existing().smsBalance + getAfter(/databases/$(database)/documents/recharge_requests/$(incoming().lastRechargeId)).data.smsCount) ||
+        // Tier 2d: Owner auto-recharge via Provider Voucher PIN batch
+        (isOwner(userId) &&
+         incoming().role == existing().role &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['minutesBalance', 'smsBalance', 'lastVoucherCode', 'updatedAt']) &&
+         incoming().lastVoucherCode is string && isValidId(incoming().lastVoucherCode) &&
+         get(/databases/$(database)/documents/recharge_vouchers/$(incoming().lastVoucherCode)).data.redeemed == false &&
+         getAfter(/databases/$(database)/documents/recharge_vouchers/$(incoming().lastVoucherCode)).data.redeemed == true &&
+         getAfter(/databases/$(database)/documents/recharge_vouchers/$(incoming().lastVoucherCode)).data.redeemedBy == userId &&
+         incoming().minutesBalance == existing().minutesBalance + get(/databases/$(database)/documents/recharge_vouchers/$(incoming().lastVoucherCode)).data.minutes &&
+         incoming().smsBalance == existing().smsBalance + get(/databases/$(database)/documents/recharge_vouchers/$(incoming().lastVoucherCode)).data.smsCount)
+      );
+
+      allow delete: if isAdmin();
+
+      match /call_logs/{logId} {
+        allow get, list: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId) && isValidId(logId) &&
+                         incoming().keys().hasAll(['userId', 'type', 'destinationNumber', 'callerIdUsed', 'minutesUsed', 'status', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'type', 'destinationNumber', 'callerIdUsed', 'messageBody', 'gatewaySid', 'minutesUsed', 'status', 'createdAt']) &&
+                         isValidCallLog(incoming(), userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+    }
+
+    match /recharge_vouchers/{code} {
+      allow get: if isSignedIn() && isValidId(code);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(code) &&
+                       incoming().keys().hasAll(['code', 'minutes', 'smsCount', 'redeemed', 'createdAt']) &&
+                       incoming().keys().hasOnly(['code', 'minutes', 'smsCount', 'redeemed', 'redeemedBy', 'createdAt', 'redeemedAt']) &&
+                       incoming().redeemed == false &&
+                       isValidRechargeVoucher(incoming(), code);
+      allow update: if isValidId(code) && isValidRechargeVoucher(incoming(), code) &&
+                       incoming().code == existing().code &&
+                       incoming().minutes == existing().minutes &&
+                       incoming().smsCount == existing().smsCount &&
+                       incoming().createdAt == existing().createdAt && (
+        isAdmin() ||
+        (isSignedIn() &&
+         existing().redeemed == false &&
+         incoming().redeemed == true &&
+         incoming().redeemedBy == request.auth.uid &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['redeemed', 'redeemedBy', 'redeemedAt']))
+      );
+      allow delete: if isAdmin() && isValidId(code);
+    }
+
+    match /recharge_requests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) &&
+                    (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+                    (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(requestId) &&
+                       incoming().keys().hasAll(['userId', 'offerId', 'offerTitle', 'minutes', 'smsCount', 'amountBdt', 'paymentMethod', 'trxId', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'userName', 'userEmail', 'offerId', 'offerTitle', 'minutes', 'smsCount', 'amountBdt', 'paymentMethod', 'trxId', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidRechargeRequest(incoming()) && (
+        (incoming().status == 'PENDING') ||
+        (incoming().status == 'APPROVED' &&
+         get(/databases/$(database)/documents/app_config/provider).data.autoApproveRecharge == true &&
+         exists(/databases/$(database)/documents/minute_offers/$(incoming().offerId)) &&
+         get(/databases/$(database)/documents/minute_offers/$(incoming().offerId)).data.active == true &&
+         incoming().minutes == get(/databases/$(database)/documents/minute_offers/$(incoming().offerId)).data.minutes &&
+         incoming().smsCount == get(/databases/$(database)/documents/minute_offers/$(incoming().offerId)).data.smsCount &&
+         incoming().amountBdt == get(/databases/$(database)/documents/minute_offers/$(incoming().offerId)).data.priceBdt)
+      );
+      allow update: if isAdmin() && isValidId(requestId) &&
+                       isValidRechargeRequest(incoming()) &&
+                       existing().status == 'PENDING' &&
+                       incoming().userId == existing().userId &&
+                       incoming().offerId == existing().offerId &&
+                       incoming().minutes == existing().minutes &&
+                       incoming().smsCount == existing().smsCount &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+  }
+}

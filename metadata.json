@@ -1,0 +1,6 @@
+{
+  "name": "FJRiyad Calling",
+  "description": "Viber Out style outgoing internet-to-PSTN calling and SMS platform with dynamic caller-ID rotation, custom minute offers, and instant recharge.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
