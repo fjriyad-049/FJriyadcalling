@@ -124,7 +124,7 @@ fun AppContent() {
                     )
                     Spacer(modifier = Modifier.padding(6.dp))
                     Text(
-                        text = "Firebase কনফিগারেশন (google-services.json) পাওয়া যায়নি। অ্যাপটি সঠিকভাবে চালু করতে google-services.json সহ বিল্ড করুন।",
+                        text = "Firebase কনফিগারেশন (google-services.json) এই APK-তে যুক্ত নেই।\n\nসমাধান:\n১) AI Studio-র Settings > Generate APK থেকে সরাসরি APK নিন (ওখানে এটি আগে থেকেই যুক্ত আছে), অথবা\n২) GitHub রিপোর Settings > Secrets > Actions-এ GOOGLE_SERVICES_JSON নামে app/google-services.json-এর কনটেন্ট দিয়ে আবার Build Android APK রান করুন।",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onBackground
                     )
