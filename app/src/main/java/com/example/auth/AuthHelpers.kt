@@ -3,6 +3,8 @@ package com.example.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -15,10 +17,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -26,9 +28,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CallMade
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material3.Button
@@ -40,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,9 +57,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.credentials.ClearCredentialStateRequest
@@ -64,13 +69,19 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
@@ -82,6 +93,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 
 fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -119,7 +131,8 @@ fun attemptAutoSignIn(
         .build()
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(context, request).credential
+            val hostContext = context.findActivity() ?: context
+            val cred = credentialManager.getCredential(hostContext, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
@@ -140,13 +153,16 @@ fun onGoogleSignInClicked(
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
-    onAuthCancelled: () -> Unit = {}
+    onAuthCancelled: (String?) -> Unit = {}
 ) {
     val clientId = try {
         val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-        if (resId != 0) context.getString(resId) else throw IllegalStateException("Missing default_web_client_id")
+        if (resId != 0) context.getString(resId).trim() else throw IllegalStateException("Missing default_web_client_id")
     } catch (_: Exception) {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
+        val sha1 = readSigningSha1(context)
+        onAuthError(
+            "Google Sign-In কনফিগারেশন (default_web_client_id) পাওয়া যায়নি। google-services.json সঠিকভাবে যুক্ত করে বিল্ড করুন।\nPackage: ${context.packageName}\nApp SHA-1: $sha1"
+        )
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -166,15 +182,15 @@ fun onGoogleSignInClicked(
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
             } else {
-                onAuthError("Unexpected credential type")
+                onAuthError("Unexpected credential type: ${cred.type}")
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            onAuthCancelled(formatAuthError(context, e, clientId))
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             Log.e("Auth", "Google Sign-In failed", t)
-            onAuthError(t.localizedMessage ?: "Sign in failed")
+            onAuthError(formatAuthError(context, t, clientId))
         }
     }
 }
@@ -201,12 +217,15 @@ fun signOut(
 @Composable
 fun AuthScreen(onAuthSuccess: () -> Unit) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) {
-        runCatching { CredentialManager.create(context) }.getOrNull()
+        val host = context.findActivity() ?: context
+        runCatching { CredentialManager.create(host) }.getOrNull()
     }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var copiedHint by remember { mutableStateOf(false) }
 
     LaunchedEffect(credentialManager) {
         if (credentialManager != null) {
@@ -330,12 +349,28 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = errorMessage.orEmpty(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(14.dp)
-                    )
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            text = errorMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        TextButton(
+                            onClick = {
+                                clipboardManager.setText(AnnotatedString(errorMessage.orEmpty()))
+                                copiedHint = true
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "ইরোর কপি করুন",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (copiedHint) "কপি হয়েছে" else "বিস্তারিত কপি করুন")
+                        }
+                    }
                 }
             }
 
@@ -349,6 +384,7 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                         return@Button
                     }
                     errorMessage = null
+                    copiedHint = false
                     isLoading = true
                     onGoogleSignInClicked(
                         context = context,
@@ -362,8 +398,9 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                             errorMessage = msg
                         },
                         scope = scope,
-                        onAuthCancelled = {
+                        onAuthCancelled = { diagnostic ->
                             isLoading = false
+                            errorMessage = diagnostic
                         }
                     )
                 },
@@ -454,3 +491,59 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is ContextWrapper -> baseContext.findActivity()
     else -> null
 }
+
+private fun formatAuthError(context: Context, throwable: Throwable, clientId: String?): String {
+    val sha1 = readSigningSha1(context)
+    val clientPreview = clientId?.take(22)?.plus("...") ?: "missing"
+    return when (throwable) {
+        is GetCredentialCancellationException -> {
+            val detail = throwable.errorMessage?.toString() ?: throwable.message ?: "Cancelled"
+            "Google সাইন-ইন সম্পন্ন হয়নি ($detail)।\n" +
+                "যদি পপ-আপ নিজে থেকে বন্ধ হয়ে থাকে, তবে APK-এর SHA-1 Firebase-এর সাথে মিলছে না বা Play Services অ্যাকাউন্ট রিকনফার্ম করতে পারেনি।\n" +
+                "Package: ${context.packageName}\nApp SHA-1: $sha1\nClient: $clientPreview"
+        }
+        is NoCredentialException -> {
+            val detail = throwable.errorMessage?.toString() ?: throwable.message ?: "No credential"
+            "ডিভাইসে সাইন-ইন করার মতো Google ক্রেডেনশিয়াল পাওয়া যায়নি ($detail)। ফোনের Settings > Google-এ Gmail লগইন আছে কিনা ও APK SHA-1 মিলছে কিনা দেখুন।\n" +
+                "Package: ${context.packageName}\nApp SHA-1: $sha1\nClient: $clientPreview"
+        }
+        is GetCredentialProviderConfigurationException,
+        is GetCredentialUnsupportedException -> {
+            val detail = (throwable as? GetCredentialException)?.errorMessage?.toString() ?: throwable.message ?: "Provider issue"
+            "Google Play Services Credential Manager পাওয়া যায়নি বা আপডেট প্রয়োজন ($detail)।\nApp SHA-1: $sha1"
+        }
+        is GetCredentialException -> {
+            val detail = throwable.errorMessage?.toString() ?: throwable.message ?: "Credential error"
+            "Google Sign-In ত্রুটি [${throwable.type}]: $detail\n" +
+                "Package: ${context.packageName}\nApp SHA-1: $sha1\nClient: $clientPreview"
+        }
+        is FirebaseNetworkException -> {
+            "ইন্টারনেট সংযোগের কারণে Firebase-এ লগইন করা যায়নি। Wi-Fi বা মোবাইল ডেটা পরীক্ষা করে আবার চেষ্টা করুন।"
+        }
+        is FirebaseAuthException -> {
+            "Firebase Auth ত্রুটি [${throwable.errorCode}]: ${throwable.localizedMessage ?: throwable.message}\nApp SHA-1: $sha1"
+        }
+        else -> {
+            "লগইন ব্যর্থ (${throwable::class.java.simpleName}): ${throwable.localizedMessage ?: throwable.message ?: "Unknown error"}\nApp SHA-1: $sha1"
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+private fun readSigningSha1(context: Context): String = runCatching {
+    val pm = context.packageManager
+    val certs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        val signingInfo = info.signingInfo
+        if (signingInfo?.hasMultipleSigners() == true) {
+            signingInfo.apkContentsSigners
+        } else {
+            signingInfo?.signingCertificateHistory
+        }
+    } else {
+        pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES).signatures
+    }
+    val certBytes = certs?.firstOrNull()?.toByteArray() ?: return@runCatching "unavailable"
+    val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+    digest.joinToString(":") { byte -> "%02X".format(byte) }
+}.getOrDefault("unavailable")

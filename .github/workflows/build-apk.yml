@@ -38,10 +38,17 @@ jobs:
             tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
           fi
           if [ ! -f debug.keystore ]; then
+            echo "::warning::debug.keystore.base64 not found; generating a fresh debug.keystore (SHA-1 will differ from Firebase Console)"
             keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E 'SHA1:|SHA256:' || true
           if [ -n "$GOOGLE_SERVICES_JSON" ] && [ ! -f app/google-services.json ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          fi
+          if [ -f app/google-services.json ]; then
+            python3 -m json.tool app/google-services.json >/dev/null
+          else
+            echo "::warning::app/google-services.json is missing; set GOOGLE_SERVICES_JSON repository secret"
           fi
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
